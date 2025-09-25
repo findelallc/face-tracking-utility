@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Live Face Match — Camera + Live Combined (capture shows Accepted)</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+  <style>
+    .mirror { transform: scaleX(-1); }
+    .video-wrap { position: relative; }
+    #overlay { position:absolute; left:0; top:0; pointer-events:none; }
+    .spinner { width:16px; height:16px; border-radius:50%; border:2px solid rgba(255,255,255,0.12); border-top-color:rgba(255,255,255,0.9); animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .big-check { position:absolute; right:18px; top:18px; font-size:48px; color:#34D399; text-shadow:0 6px 18px rgba(52,211,153,0.18); pointer-events:none; }
+    .muted { color: #9CA3AF; }
+
+    button:disabled {
+      opacity: 0.45 !important;
+      filter: grayscale(60%);
+      cursor: not-allowed;
+      box-shadow: none !important;
+    }
+    select:disabled, input:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .or-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 28px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.04);
+      color: #94a3b8;
+      font-size: 0.85rem;
+      border: 1px dashed rgba(255,255,255,0.04);
+    }
+
+    .stat-grid { display:flex; gap:12px; margin-top:8px; flex-wrap:wrap; }
+    .stat { background: rgba(255,255,255,0.03); padding:6px 10px; border-radius:8px; font-size:13px; color:#CBD5E1; }
+  </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen flex items-center justify-center p-6">
+  <div class="w-full max-w-6xl bg-gradient-to-b from-gray-800/80 to-black/60 backdrop-blur-lg border border-gray-700 rounded-3xl shadow-2xl p-6">
+    <header class="flex items-center justify-between mb-4">
+      <div>
+        <h1 class="text-2xl font-bold">Live Face Match — Debug</h1>
+        <p class="text-sm text-gray-400">Reference → Start Camera & Live Match</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <div id="status" class="inline-flex items-center gap-2 text-sm text-gray-300">
+          <div id="spinner" class="spinner"></div>
+          <div id="statusText">Initializing models…</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- config -->
+    <div class="mb-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+      <div class="flex gap-2 items-center">
+        <label class="muted">Poll interval:</label>
+        <select id="pollMs" class="bg-gray-800 text-gray-200 rounded px-2 py-1">
+          <option value="150">150ms</option>
+          <option value="200" selected>200ms</option>
+          <option value="300">300ms</option>
+          <option value="500">500ms</option>
+        </select>
+
+        <label class="muted ml-3">Input size:</label>
+        <select id="inputSize" class="bg-gray-800 text-gray-200 rounded px-2 py-1">
+          <option value="160" selected>160</option>
+          <option value="224">224</option>
+          <option value="320">320</option>
+        </select>
+      </div>
+
+      <div class="flex gap-3 items-center">
+        <label class="muted">Threshold:</label>
+        <input id="threshold" type="range" min="30" max="99" value="30" />
+        <div id="thresholdVal" class="ml-2">30%</div>
+
+        <label class="muted ml-3">Moving Avg:</label>
+        <input id="movingAvg" type="number" min="1" max="20" value="5" class="w-16 bg-gray-800 rounded px-1 py-1" />
+        <label class="muted ml-2">Frames req:</label>
+        <input id="framesToAccept" type="number" min="1" max="10" value="3" class="w-16 bg-gray-800 rounded px-1 py-1" />
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div>
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-medium">Camera</h2>
+          <div class="flex gap-2">
+            <!-- COMBINED BUTTON -->
+            <button id="startLive" class="px-3 py-1 bg-indigo-600 rounded" disabled>Start Camera & Live Match</button>
+            <button id="capture" class="px-3 py-1 bg-sky-600 rounded" disabled>Capture & Compare</button>
+          </div>
+        </div>
+
+        <div class="video-wrap rounded overflow-hidden border border-gray-700 bg-black relative">
+          <video id="video" autoplay muted playsinline class="w-full mirror"></video>
+          <canvas id="overlay" class="w-full h-full"></canvas>
+          <div id="bigCheck" class="big-check hidden">✔</div>
+          <div id="camState" class="absolute left-3 bottom-3 px-2 py-1 rounded bg-black/40 text-xs text-gray-300">Camera off</div>
+        </div>
+
+        <div class="mt-3">
+          <div id="result" class="text-lg font-semibold">—</div>
+          <div id="percent" class="text-sm text-gray-400">—</div>
+
+          <div id="faceInfo" class="mt-2 text-sm text-gray-300">
+            <div class="stat-grid">
+              <div class="stat">Age: <span id="age">—</span></div>
+              <div class="stat">Gender: <span id="gender">—</span></div>
+              <div class="stat">Expression: <span id="expression">—</span></div>
+              <div class="stat">Yaw: <span id="yaw">—</span></div>
+              <div class="stat">Pitch: <span id="pitch">—</span></div>
+              <div class="stat">Roll: <span id="roll">—</span></div>
+              <div class="stat">Glasses: <span id="glasses">—</span></div>
+              <div class="stat">Hair: <span id="hair">—</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h2 class="font-medium mb-2">Reference</h2>
+
+        <div id="refOptions" class="flex gap-3 items-center mb-3">
+          <label id="uploadWrapper" class="flex items-center gap-2 bg-gray-800/40 px-3 py-2 rounded">
+            <input id="refInput" type="file" accept="image/*" class="file:bg-gray-700 file:px-2 file:py-1 file:rounded text-sm" />
+          </label>
+
+          <div class="or-badge">OR</div>
+
+          <button id="pasteUrlBtn" class="px-3 py-2 bg-gray-700 rounded">Paste URL</button>
+
+          <button id="removeRef" class="px-3 py-1 bg-red-600 rounded text-white hidden">Remove Reference</button>
+        </div>
+
+        <img id="refImg" class="hidden w-full object-contain rounded border" alt="reference" crossorigin="anonymous" />
+
+        <div id="refStatus" class="p-3 rounded border border-gray-700 bg-gray-800/30 text-sm text-gray-300 mt-3">
+          Reference not loaded
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    const modelUrl = './models/';
+
+    // UI bindings
+    const spinner = document.getElementById('spinner');
+    const statusText = document.getElementById('statusText');
+    const startLiveBtn = document.getElementById('startLive'); // combined
+    const captureBtn = document.getElementById('capture');
+    const video = document.getElementById('video');
+    const overlay = document.getElementById('overlay');
+    const bigCheck = document.getElementById('bigCheck');
+    const camState = document.getElementById('camState');
+    const resultEl = document.getElementById('result');
+    const percentEl = document.getElementById('percent');
+
+    const ageEl = document.getElementById('age');
+    const genderEl = document.getElementById('gender');
+    const exprEl = document.getElementById('expression');
+    const yawEl = document.getElementById('yaw');
+    const pitchEl = document.getElementById('pitch');
+    const rollEl = document.getElementById('roll');
+    const glassesEl = document.getElementById('glasses');
+    const hairEl = document.getElementById('hair');
+
+    const refInput = document.getElementById('refInput');
+    const pasteUrlBtn = document.getElementById('pasteUrlBtn');
+    const removeRef = document.getElementById('removeRef');
+    const refImg = document.getElementById('refImg');
+    const refStatus = document.getElementById('refStatus');
+    const uploadWrapper = document.getElementById('uploadWrapper');
+    const refOptions = document.getElementById('refOptions');
+
+    const pollMsSelect = document.getElementById('pollMs');
+    const inputSizeSelect = document.getElementById('inputSize');
+    const threshold = document.getElementById('threshold');
+    const thresholdVal = document.getElementById('thresholdVal');
+    const movingAvgInput = document.getElementById('movingAvg');
+    const framesToAcceptInput = document.getElementById('framesToAccept');
+
+    threshold.addEventListener('input', () => { thresholdVal.textContent = threshold.value + '%'; });
+
+    let modelsLoaded = false;
+    let referenceDescriptor = null;
+    let stream = null;
+    let liveLoop = false;
+    let liveTickHandle = null;
+    let isProcessing = false;
+    let similarityHistory = [];
+    let sustainedCount = 0;
+    let currentRefObjectUrl = null;
+
+    // NEW FLAG: controls whether Accepted + big-check are allowed to show
+    let allowAcceptedUI = false;
+
+    function logStatus(txt) { console.log('[STATUS]', txt); statusText.textContent = txt; }
+    function setBusy(b) { spinner.style.display = b ? 'inline-block' : 'none'; }
+
+    function enableIfReady() {
+      // startLiveBtn is enabled only when modelsLoaded && referenceDescriptor (camera+live combined)
+      startLiveBtn.disabled = !(modelsLoaded && referenceDescriptor);
+      // capture needs camera + reference + models
+      captureBtn.disabled = !(modelsLoaded && referenceDescriptor && !!stream);
+    }
+
+    function getTinyOptions() {
+      const inputSize = Number(inputSizeSelect.value) || 160;
+      return new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold: 0.5 });
+    }
+
+    // ---- models load (including age/gender + expressions) ----
+    async function loadModels() {
+      setBusy(true);
+      logStatus('Loading models…');
+      try {
+        await faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl);
+        await faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl);
+        await faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl);
+        await faceapi.nets.ageGenderNet.loadFromUri(modelUrl);
+        await faceapi.nets.faceExpressionNet.loadFromUri(modelUrl);
+        modelsLoaded = true;
+        setBusy(false);
+        logStatus('Models loaded — select reference image');
+        enableIfReady();
+      } catch (err) {
+        console.error('Model load failed', err);
+        setBusy(false);
+        logStatus('Model load failed — see console');
+        alert('Failed to load models. Ensure ./models/ exists and is served by your server.');
+      }
+    }
+
+    // helpers (same as before)
+    function averagePoint(pts) {
+      let x=0,y=0;
+      for (let p of pts) { x += p.x; y += p.y; }
+      return { x: x/pts.length, y: y/pts.length };
+    }
+    function boundingBox(points) {
+      let minx=Infinity,miny=Infinity,maxx=-Infinity,maxy=-Infinity;
+      for (let p of points) {
+        minx = Math.min(minx, p.x);
+        miny = Math.min(miny, p.y);
+        maxx = Math.max(maxx, p.x);
+        maxy = Math.max(maxy, p.y);
+      }
+      return { x:minx, y:miny, width: (maxx-minx), height: (maxy-miny) };
+    }
+
+    function estimateHeadPose(landmarks) {
+      const leftEye = averagePoint(landmarks.getLeftEye());
+      const rightEye = averagePoint(landmarks.getRightEye());
+      const nose = landmarks.getNose()[3] || landmarks.getNose()[0];
+      const jaw = landmarks.getJawOutline();
+      const faceCenterX = (jaw[0].x + jaw[jaw.length-1].x) / 2;
+      const faceWidth = Math.hypot(jaw[jaw.length-1].x - jaw[0].x, jaw[jaw.length-1].y - jaw[0].y) || 1;
+      const dy = rightEye.y - leftEye.y;
+      const dx = rightEye.x - leftEye.x;
+      const roll = Math.atan2(dy, dx) * (180/Math.PI);
+      const yaw = ((nose.x - faceCenterX) / faceWidth) * 100;
+      const eyesMidY = (leftEye.y + rightEye.y) / 2;
+      const pitch = ((nose.y - eyesMidY) / (faceWidth/4)) * 100;
+      return { roll: Math.round(roll), yaw: Math.round(yaw), pitch: Math.round(pitch) };
+    }
+
+    function detectGlassesFromCanvas(captureCanvas, leftEyePts, rightEyePts) {
+      const ctx = captureCanvas.getContext('2d');
+      const box = boundingBox([...leftEyePts, ...rightEyePts]);
+      const pad = Math.max(4, Math.round(box.width * 0.25));
+      const sx = Math.max(0, box.x - pad);
+      const sy = Math.max(0, box.y - pad);
+      const sw = Math.min(captureCanvas.width - sx, box.width + pad*2);
+      const sh = Math.min(captureCanvas.height - sy, box.height + pad*2);
+      if (sw <= 0 || sh <= 0) return false;
+      const imgData = ctx.getImageData(sx, sy, sw, sh);
+      let energy = 0;
+      const data = imgData.data;
+      const w = sw, h = sh;
+      for (let y=0; y<h-1; y++) {
+        for (let x=0; x<w-1; x++) {
+          const i = (y*w + x)*4;
+          const lum = 0.299*data[i] + 0.587*data[i+1] + 0.114*data[i+2];
+          const lumR = 0.299*data[i+4] + 0.587*data[i+5] + 0.114*data[i+6];
+          const lumD = 0.299*data[i+4*w] + 0.587*data[i+4*w+1] + 0.114*data[i+4*w+2];
+          energy += Math.abs(lum - lumR) + Math.abs(lum - lumD);
+        }
+      }
+      const norm = energy / (w*h);
+      return norm > 20;
+    }
+
+    function estimateHairColorFromCanvas(captureCanvas, detectionBox) {
+      const ctx = captureCanvas.getContext('2d');
+      const sx = Math.max(0, detectionBox.x);
+      const sw = Math.max(4, detectionBox.width);
+      const sh = Math.max(4, Math.round(detectionBox.height * 0.25));
+      const sy = Math.max(0, detectionBox.y - sh - 2);
+      if (sw <= 0 || sh <= 0) return 'unknown';
+      const img = ctx.getImageData(sx, sy, sw, sh).data;
+      let r=0,g=0,b=0,count=0;
+      for (let i=0; i<img.length; i+=4) {
+        const alpha = img[i+3];
+        if (alpha === 0) continue;
+        r += img[i]; g += img[i+1]; b += img[i+2]; count++;
+      }
+      if (!count) return 'unknown';
+      r = Math.round(r/count); g = Math.round(g/count); b = Math.round(b/count);
+      const brightness = (r+g+b)/3;
+      if (brightness < 55) return 'black';
+      if (r > g + 20 && r > b + 20) return 'red';
+      if (brightness > 170) return 'blonde';
+      if (r < 140 && g < 110 && b < 90) return 'brown';
+      return 'other';
+    }
+
+    function updateFaceInfoFromDetection(det, captureCanvas) {
+      if (!det) {
+        ageEl.textContent = '—';
+        genderEl.textContent = '—';
+        exprEl.textContent = '—';
+        yawEl.textContent = '—';
+        pitchEl.textContent = '—';
+        rollEl.textContent = '—';
+        glassesEl.textContent = '—';
+        hairEl.textContent = '—';
+        return;
+      }
+      const age = det.age ? Math.round(det.age) : null;
+      ageEl.textContent = age === null ? '—' : `${age} yrs`;
+      if (det.gender) {
+        const p = det.genderProbability ? Math.round(det.genderProbability * 100) : null;
+        genderEl.textContent = p === null ? det.gender : `${det.gender} (${p}%)`;
+      } else genderEl.textContent = '—';
+      if (det.expressions) {
+        const entries = Object.entries(det.expressions).sort((a,b)=>b[1]-a[1]);
+        exprEl.textContent = `${entries[0][0]} (${Math.round(entries[0][1]*100)}%)`;
+      } else exprEl.textContent = '—';
+      const pose = estimateHeadPose(det.landmarks);
+      yawEl.textContent = `${pose.yaw}`;
+      pitchEl.textContent = `${pose.pitch}`;
+      rollEl.textContent = `${pose.roll}`;
+      try {
+        const leftEyePts = det.landmarks.getLeftEye();
+        const rightEyePts = det.landmarks.getRightEye();
+        const glassesDetected = detectGlassesFromCanvas(captureCanvas, leftEyePts, rightEyePts);
+        glassesEl.textContent = glassesDetected ? 'Yes' : 'No';
+      } catch (e) { glassesEl.textContent = '—'; }
+      try {
+        const box = det.detection.box;
+        const hairBucket = estimateHairColorFromCanvas(captureCanvas, box);
+        hairEl.textContent = hairBucket;
+      } catch (e) { hairEl.textContent = '—'; }
+    }
+
+    // ---- reference processing (unchanged) ----
+    async function processReference() {
+      if (!modelsLoaded) { alert('Models not loaded yet'); return; }
+      if (!refImg.src) return;
+      setBusy(true);
+      logStatus('Processing reference image...');
+      refStatus.textContent = 'Processing reference...';
+      try {
+        similarityHistory = [];
+        sustainedCount = 0;
+        const det = await faceapi.detectSingleFace(refImg, getTinyOptions()).withFaceLandmarks().withFaceDescriptor();
+        if (!det) {
+          referenceDescriptor = null;
+          refStatus.textContent = 'No face found in reference';
+          setBusy(false);
+          logStatus('No face in reference');
+          alert('No face found in reference image. Use a clear frontal image.');
+          enableIfReady();
+          return;
+        }
+        referenceDescriptor = det.descriptor;
+        refStatus.textContent = 'Reference ready';
+        setBusy(false);
+        logStatus('Reference processed');
+        refImg.classList.remove('hidden');
+        refOptions.hidden = true;
+        removeRef.classList.remove('hidden');
+        enableIfReady();
+      } catch (err) {
+        console.error('Reference processing error', err);
+        setBusy(false);
+        refStatus.textContent = 'Reference processing failed';
+        alert('Error processing reference image: ' + err.message);
+        enableIfReady();
+      }
+    }
+
+    // paste URL & upload flows (unchanged)
+    pasteUrlBtn.addEventListener('click', async () => {
+      const url = prompt('Paste an image URL to use as reference (must allow CORS), or Cancel:');
+      if (!url) return;
+      try {
+        if (currentRefObjectUrl) { URL.revokeObjectURL(currentRefObjectUrl); currentRefObjectUrl = null; }
+        refImg.crossOrigin = 'anonymous';
+        refImg.onload = () => { currentRefObjectUrl = null; processReference(); };
+        refImg.onerror = () => {
+          alert('Failed to load image from URL (CORS or invalid). Try another URL or use Upload.');
+          refImg.crossOrigin = '';
+        };
+        refImg.src = url.trim();
+      } catch (err) {
+        console.error(err);
+        alert('Failed to load URL. Use Upload instead.');
+      }
+    });
+
+    refInput.addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        if (currentRefObjectUrl) { URL.revokeObjectURL(currentRefObjectUrl); currentRefObjectUrl = null; }
+        currentRefObjectUrl = URL.createObjectURL(f);
+        refImg.crossOrigin = '';
+        refImg.onload = () => processReference();
+        refImg.onerror = (err) => {
+          console.error('Failed loading selected file', err);
+          alert('Failed to load selected file.');
+          if (currentRefObjectUrl) { URL.revokeObjectURL(currentRefObjectUrl); currentRefObjectUrl = null; }
+        };
+        refImg.src = currentRefObjectUrl;
+        pasteUrlBtn.hidden = true;
+      } catch (err) {
+        console.error(err);
+      }
+    });
+
+    // UPDATED removeRef handler: revoke object URL, clear input value, reset UI
+    removeRef.addEventListener('click', () => {
+      if (liveLoop) stopLive();
+      referenceDescriptor = null;
+      if (currentRefObjectUrl) {
+        try { URL.revokeObjectURL(currentRefObjectUrl); } catch (e) { /* ignore */ }
+        currentRefObjectUrl = null;
+      }
+      refImg.onload = null;
+      refImg.onerror = null;
+      refImg.src = '';
+      refImg.crossOrigin = '';
+      refImg.classList.add('hidden');
+
+      // clear file input value so the file path doesn't stick
+      try { refInput.value = ''; } catch (e) { /* ignore */ }
+
+      refOptions.hidden = false;
+      pasteUrlBtn.hidden = false;
+      uploadWrapper.hidden = false;
+      removeRef.classList.add('hidden');
+      clearCanvas();
+      resultEl.textContent = '—';
+      percentEl.textContent = '—';
+      updateFaceInfoFromDetection(null, createCaptureCanvas());
+      refStatus.textContent = 'Reference removed';
+      startLiveBtn.disabled = true;
+      captureBtn.disabled = true;
+      enableIfReady();
+    });
+
+    // helper: create non-mirrored capture canvas
+    function createCaptureCanvas() {
+      const w = video.videoWidth || 640;
+      const h = video.videoHeight || 480;
+      const tmp = document.createElement('canvas');
+      tmp.width = w; tmp.height = h;
+      const ctx = tmp.getContext('2d');
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, w, h);
+      return tmp;
+    }
+
+    // capture & compare: STOP live first (if running), allow accepted UI for this capture
+    captureBtn.addEventListener('click', async () => {
+      if (!referenceDescriptor) { alert('Load reference first'); return; }
+      if (!stream) { alert('Start camera & live first'); return; }
+
+      // stop live-matching (keeps camera)
+      if (liveLoop) {
+        stopLive();
+      }
+
+      // allow Accepted UI for capture result
+      allowAcceptedUI = true;
+
+      const capture = createCaptureCanvas();
+      const det = await faceapi.detectSingleFace(capture, getTinyOptions())
+        .withFaceLandmarks()
+        .withFaceDescriptor()
+        .withFaceExpressions()
+        .withAgeAndGender();
+
+      if (!det) { showResult('No face detected', null, false); updateFaceInfoFromDetection(null, capture); return; }
+
+      updateFaceInfoFromDetection(det, capture);
+
+      const distance = faceapi.euclideanDistance(referenceDescriptor, det.descriptor);
+      const sim = Math.max(0, (1 - (distance / 0.6))) * 100;
+      const simRounded = Math.round(sim * 100) / 100;
+      const acceptThreshold = Number(threshold.value);
+      const accepted = simRounded >= acceptThreshold;
+
+      // show accepted UI now that capture triggered
+      showResult(accepted ? 'Accepted' : 'Not accepted — Try again', simRounded, accepted);
+      drawBox(det.detection.box, accepted && allowAcceptedUI);
+
+      // Optionally, disable accepted UI again after a few seconds (so live won't show it if restarted)
+      setTimeout(() => { allowAcceptedUI = false; }, 5000);
+    });
+
+    // CORE: start/stop combined (camera + live)
+    startLiveBtn.addEventListener('click', async () => {
+      // Cases:
+      // 1) no stream -> start camera then start live
+      // 2) stream && liveLoop -> stop both (stopLive + stopCamera)
+      // 3) stream && !liveLoop -> stop camera only
+      if (!stream) {
+        // start camera
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
+          video.srcObject = stream;
+          startLiveBtn.textContent = 'Stop Camera';
+          camState.textContent = 'Camera on';
+          await new Promise((res) => {
+            video.addEventListener('loadedmetadata', () => {
+              overlay.width = video.videoWidth;
+              overlay.height = video.videoHeight;
+              res();
+            }, { once: true });
+          });
+          captureBtn.disabled = !(modelsLoaded && referenceDescriptor && !!stream);
+          // ensure accepted UI is disabled while live runs
+          allowAcceptedUI = false;
+          // now start live
+          startLive();
+        } catch (err) {
+          console.error('Camera error', err);
+          alert('Camera error: ' + err.message);
+          startLiveBtn.textContent = 'Start Camera & Live Match';
+          camState.textContent = 'Camera off';
+        }
+        return;
+      }
+
+      // stream exists
+      if (liveLoop) {
+        // stop both
+        stopLive();
+        stopCamera();
+        return;
+      }
+
+      // stream exists but no live -> stop camera only
+      stopCamera();
+    });
+
+    // startLive/stopLive & LIVE tick logic (UPDATED: live shows only similarity and "Hold still…")
+    async function liveTick() {
+      if (!liveLoop) return;
+      if (isProcessing) {
+        const nextMs = Number(pollMsSelect.value) || 200;
+        liveTickHandle = setTimeout(liveTick, nextMs);
+        return;
+      }
+      isProcessing = true;
+      try {
+        const movingAvgFrames = Number(movingAvgInput.value) || 5;
+        const framesToAccept = Number(framesToAcceptInput.value) || 3;
+        const acceptThreshold = Number(threshold.value);
+        const capture = createCaptureCanvas();
+        const det = await faceapi.detectSingleFace(video, getTinyOptions())
+          .withFaceLandmarks()
+          .withFaceDescriptor()
+          .withFaceExpressions()
+          .withAgeAndGender();
+
+        if (!det) {
+          // Live: show minimal UI — no Accepted/Not accepted
+          percentEl.textContent = '—';
+          resultEl.innerHTML = `<span class="text-gray-400">No face</span>`;
+          clearCanvas();
+          similarityHistory.length = 0;
+          sustainedCount = 0;
+          updateFaceInfoFromDetection(null, capture);
+          return;
+        }
+
+        // update non-final demographics panel
+        updateFaceInfoFromDetection(det, capture);
+
+        // compute similarity and smoothing
+        const distance = faceapi.euclideanDistance(referenceDescriptor, det.descriptor);
+        const sim = Math.max(0, (1 - (distance / 0.6))) * 100;
+        const simRounded = Math.round(sim * 100) / 100;
+        similarityHistory.push(simRounded);
+        if (similarityHistory.length > movingAvgFrames) similarityHistory.shift();
+        const avg = similarityHistory.reduce((a, b) => a + b, 0) / similarityHistory.length;
+        const avgRounded = Math.round(avg * 100) / 100;
+
+        if (avgRounded >= acceptThreshold) sustainedCount++; else sustainedCount = 0;
+
+        // Live UI policy:
+        // - Always show similarity % in percentEl
+        // - If avgRounded >= threshold -> show "Hold still…" message (yellow)
+        // - Otherwise show subtle neutral UI (no "Not accepted")
+        percentEl.textContent = `${avgRounded}% similarity`;
+
+        if (avgRounded >= acceptThreshold) {
+          resultEl.innerHTML = `<span class="text-yellow-300">Hold still…</span>`;
+          drawBoxLive(det.detection.box, true);
+        } else {
+          resultEl.innerHTML = `<span class="text-gray-400">—</span>`;
+          drawBoxLive(det.detection.box, false);
+        }
+
+      } catch (err) {
+        console.error('Live detect error', err);
+      } finally {
+        isProcessing = false;
+        const nextMs = Number(pollMsSelect.value) || 200;
+        liveTickHandle = setTimeout(liveTick, nextMs);
+      }
+    }
+
+    function drawBoxLive(box, isAboveThreshold) {
+      const w = overlay.width || video.videoWidth;
+      const h = overlay.height || video.videoHeight;
+      overlay.width = w;
+      overlay.height = h;
+      const ctx = overlay.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = isAboveThreshold ? '#F59E0B' : '#F87171'; // orange vs red
+      ctx.strokeRect(w - box.x - box.width, box.y, box.width, box.height);
+      bigCheck.classList.add('hidden'); // no green check during live
+    }
+
+    async function startLive() {
+      if (liveLoop) return;
+      liveLoop = true;
+      similarityHistory = [];
+      sustainedCount = 0;
+      isProcessing = false;
+      // disable Accepted UI while live is starting
+      allowAcceptedUI = false;
+      startLiveBtn.textContent = 'Stop Live & Camera';
+      resultEl.textContent = 'Matching…';
+      percentEl.textContent = '—';
+      logStatus('Live matching…');
+      liveTickHandle = setTimeout(liveTick, 0);
+      enableIfReady();
+    }
+
+    function stopLive() {
+      if (!liveLoop) return;
+      liveLoop = false;
+      if (liveTickHandle) clearTimeout(liveTickHandle);
+      liveTickHandle = null;
+      bigCheck.classList.add('hidden');
+      // If camera still running, show "Stop Camera"
+      startLiveBtn.textContent = stream ? 'Stop Camera' : 'Start Camera & Live Match';
+      logStatus('Live stopped');
+      enableIfReady();
+    }
+
+    function stopCamera() {
+      if (!stream) return;
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+      video.srcObject = null;
+      camState.textContent = 'Camera off';
+      captureBtn.disabled = true;
+      startLiveBtn.textContent = 'Start Camera & Live Match';
+      enableIfReady();
+      console.log('Camera stopped');
+    }
+
+    function drawBox(box, acceptedToShow) {
+      const w = overlay.width || video.videoWidth;
+      const h = overlay.height || video.videoHeight;
+      overlay.width = w;
+      overlay.height = h;
+      const ctx = overlay.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = acceptedToShow ? '#34D399' : '#F87171';
+      ctx.strokeRect(w - box.x - box.width, box.y, box.width, box.height);
+      if (acceptedToShow) bigCheck.classList.remove('hidden'); else bigCheck.classList.add('hidden');
+    }
+
+    function clearCanvas() {
+      const ctx = overlay.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, overlay.width, overlay.height);
+    }
+
+    function showResult(text, percent, accepted) {
+      // accepted param here is the logical accepted state; however green UI is controlled by allowAcceptedUI/drawBox
+      if (text === 'No face') {
+        resultEl.innerHTML = `<span class="text-gray-400">No face</span>`;
+      } else if (accepted && allowAcceptedUI) {
+        resultEl.innerHTML = `<span class="text-emerald-400">Accepted ✅</span>`;
+      } else if (text === 'Hold still…') {
+        resultEl.innerHTML = `<span class="text-yellow-300">Hold still…</span>`;
+      } else {
+        resultEl.innerHTML = `<span class="text-red-400">${text}</span>`;
+      }
+      percentEl.textContent = percent === null ? '—' : `${percent}% similarity`;
+    }
+
+    // initial state
+    setBusy(true);
+    logStatus('Starting — loading models...');
+    startLiveBtn.disabled = true;
+    captureBtn.disabled = true;
+
+    // load models
+    await loadModels();
+
+    // cleanup
+    window.addEventListener('beforeunload', () => {
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (liveTickHandle) clearTimeout(liveTickHandle);
+      if (currentRefObjectUrl) { URL.revokeObjectURL(currentRefObjectUrl); currentRefObjectUrl = null; }
+    });
+
+    // reactive resets
+    inputSizeSelect.addEventListener('change', () => { similarityHistory = []; sustainedCount = 0; });
+    threshold.addEventListener('change', () => { similarityHistory = []; sustainedCount = 0; });
+
+  </script>
+</body>
+</html>
